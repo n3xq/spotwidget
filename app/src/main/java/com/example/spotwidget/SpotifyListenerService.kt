@@ -183,12 +183,13 @@ class SpotifyListenerService : NotificationListenerService() {
         if (controller == null) return
         val m = meta
         val key = Spotify.keyOf(m)
-        var art = artCache?.takeIf { it.first == key }?.second
+        var art = Spotify.bitmapFrom(m)?.let { soft(it) }
+            ?: artCache?.takeIf { it.first == key }?.second
         if (art == null) {
-            art = Spotify.bitmapFrom(m)
-                ?: notificationArt(m?.getString(MediaMetadata.METADATA_KEY_TITLE))
-            if (art != null) artCache = key to art else loadArtFromUri(m, key)
+            art = notificationArt(m?.getString(MediaMetadata.METADATA_KEY_TITLE))?.let { soft(it) }
+            if (art == null) loadArtFromUri(m, key)
         }
+        if (art != null) artCache = key to art
         push(Spotify.snapshot(m, pstate, art))
     }
 
@@ -197,7 +198,7 @@ class SpotifyListenerService : NotificationListenerService() {
         NowPlayingStore.current = np
         if (interactive()) {
             val visual = prev.key != np.key || prev.isPlaying != np.isPlaying ||
-                prev.hasTrack != np.hasTrack || (prev.art == null) != (np.art == null)
+                prev.hasTrack != np.hasTrack || prev.art !== np.art
             if (visual) SpotifyWidgetProvider.updateAll(applicationContext)
             else SpotifyWidgetProvider.updateProgress(applicationContext)
         }
@@ -225,6 +226,10 @@ class SpotifyListenerService : NotificationListenerService() {
             handler.postDelayed(ticker, s.tickMs.toLong())
         }
     }
+
+    /** Hardware bitmaps can't be drawn onto a software canvas, so always keep a software copy. */
+    private fun soft(b: Bitmap): Bitmap =
+        if (b.config == Bitmap.Config.HARDWARE) b.copy(Bitmap.Config.ARGB_8888, false) ?: b else b
 
     /** Fallback: Spotify's media notification carries the album art as its large icon. */
     private fun notificationArt(title: String?): Bitmap? = try {
@@ -262,8 +267,9 @@ class SpotifyListenerService : NotificationListenerService() {
             handler.post {
                 loadingKey = null
                 if (bmp != null && NowPlayingStore.current.key == key) {
-                    artCache = key to bmp
-                    push(NowPlayingStore.current.copy(art = bmp))
+                    val sb = soft(bmp)
+                    artCache = key to sb
+                    push(NowPlayingStore.current.copy(art = sb))
                 }
             }
         }

@@ -109,7 +109,11 @@ object WidgetRenderer {
         val key = listOf(s.bgStyle, s.bgColor, s.bgOpacity, s.blur, s.dim, s.cornerRadius, wDp, hDp, density, art)
         val hit = bgCached
         if (hit != null && key == bgKey) return hit
-        val made = drawBackground(s, art, wDp, hDp, density)
+        val made = try {
+            drawBackground(s, art, wDp, hDp, density)
+        } catch (e: Exception) {
+            drawBackground(s.copy(bgStyle = 0), null, wDp, hDp, density)
+        }
         bgKey = key
         bgCached = made
         return made
@@ -220,7 +224,11 @@ object WidgetRenderer {
         val key = listOf(src, size, radius)
         val hit = artCached
         if (hit != null && key == artKey) return hit
-        val made = drawArt(src, size, radius)
+        val made = try {
+            drawArt(src, size, radius)
+        } catch (e: Exception) {
+            drawArt(null, size, radius)
+        }
         artKey = key
         artCached = made
         return made
