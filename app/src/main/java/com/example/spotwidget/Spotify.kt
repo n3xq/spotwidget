@@ -41,9 +41,7 @@ object Spotify {
             (m?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "") + "|" +
             (m?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: "")
 
-    fun snapshot(c: MediaController, art: Bitmap?): NowPlaying {
-        val m = c.metadata
-        val s = c.playbackState
+    fun snapshot(m: MediaMetadata?, s: PlaybackState?, art: Bitmap?): NowPlaying {
         val title = m?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
         val artist = m?.getString(MediaMetadata.METADATA_KEY_ARTIST)
             ?: m?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST) ?: ""

@@ -98,10 +98,27 @@ object WidgetRenderer {
 
     // ---------------------------------------------------------------- drawing
 
+    private var bgKey: List<Any?>? = null
+    private var bgCached: Pair<Bitmap, Boolean>? = null
+    private var artKey: List<Any?>? = null
+    private var artCached: Bitmap? = null
+
     private fun makeBackground(
         s: WidgetSettings, art: Bitmap?, wDp: Int, hDp: Int, density: Float
     ): Pair<Bitmap, Boolean> {
-        val scale = min(density, 700f / max(wDp, 1))
+        val key = listOf(s.bgStyle, s.bgColor, s.bgOpacity, s.blur, s.dim, s.cornerRadius, wDp, hDp, density, art)
+        val hit = bgCached
+        if (hit != null && key == bgKey) return hit
+        val made = drawBackground(s, art, wDp, hDp, density)
+        bgKey = key
+        bgCached = made
+        return made
+    }
+
+    private fun drawBackground(
+        s: WidgetSettings, art: Bitmap?, wDp: Int, hDp: Int, density: Float
+    ): Pair<Bitmap, Boolean> {
+        val scale = min(density, 480f / max(wDp, 1))
         val w = max(2, (wDp * scale).toInt())
         val h = max(2, (hDp * scale).toInt())
         val content = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -110,10 +127,10 @@ object WidgetRenderer {
 
         when {
             s.bgStyle == 2 && art != null -> {
-                val tiny = Bitmap.createScaledBitmap(art, 16, 16, true)
-                c.drawBitmap(tiny, null, Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
-                c.drawColor(0x77000000) // dark scrim keeps text readable
-                dark = true
+                c.drawBitmap(blurredCover(art, w, h, s.blur), 0f, 0f, null)
+                c.drawColor(Color.argb(s.dim.coerceIn(0, 90) * 255 / 100, 0, 0, 0))
+                val shown = ColorUtils.blendARGB(averageColor(art), Color.BLACK, s.dim.coerceIn(0, 90) / 100f)
+                dark = ColorUtils.calculateLuminance(shown) < 0.5
             }
             s.bgStyle == 1 && art != null -> {
                 val col = ColorUtils.blendARGB(averageColor(art), Color.BLACK, 0.3f)
@@ -140,7 +157,76 @@ object WidgetRenderer {
         return out to dark
     }
 
+
+    /** Centre-crops the art to the widget's aspect ratio (no stretching), then blurs it. */
+    private fun blurredCover(art: Bitmap, w: Int, h: Int, blur: Int): Bitmap {
+        val aspect = w.toFloat() / h
+        var cw = art.width
+        var ch = (cw / aspect).toInt()
+        if (ch > art.height) { ch = art.height; cw = (ch * aspect).toInt() }
+        cw = cw.coerceAtLeast(1); ch = ch.coerceAtLeast(1)
+        val crop = Bitmap.createBitmap(art, (art.width - cw) / 2, (art.height - ch) / 2, cw, ch)
+
+        if (blur <= 0) return Bitmap.createScaledBitmap(crop, w, h, true)
+
+        val tw = 96
+        val th = max(2, (tw / aspect).toInt())
+        var small = crop
+        while (small.width > tw * 2) {
+            small = Bitmap.createScaledBitmap(small, small.width / 2, max(2, small.height / 2), true)
+        }
+        small = Bitmap.createScaledBitmap(small, tw, th, true)
+        val px = IntArray(tw * th)
+        small.getPixels(px, 0, tw, 0, 0, tw, th)
+        val r = max(1, Math.round(blur.coerceIn(0, 100) / 100f * 16f))
+        repeat(3) { boxBlur(px, tw, th, r) }
+        val blurred = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+        blurred.setPixels(px, 0, tw, 0, 0, tw, th)
+        return Bitmap.createScaledBitmap(blurred, w, h, true)
+    }
+
+    private fun boxBlur(px: IntArray, w: Int, h: Int, r: Int) {
+        val tmp = IntArray(px.size)
+        blurPass(px, tmp, w, h, r, true)
+        blurPass(tmp, px, w, h, r, false)
+    }
+
+    private fun blurPass(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int, horizontal: Boolean) {
+        val len = if (horizontal) w else h
+        val lines = if (horizontal) h else w
+        val div = 2 * r + 1
+        for (l in 0 until lines) {
+            fun idx(i: Int): Int {
+                val k = i.coerceIn(0, len - 1)
+                return if (horizontal) l * w + k else k * w + l
+            }
+            var sr = 0; var sg = 0; var sb = 0
+            for (i in -r..r) {
+                val p = src[idx(i)]
+                sr += (p shr 16) and 255; sg += (p shr 8) and 255; sb += p and 255
+            }
+            for (i in 0 until len) {
+                dst[idx(i)] = (0xFF shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
+                val a = src[idx(i + r + 1)]
+                val b = src[idx(i - r)]
+                sr += ((a shr 16) and 255) - ((b shr 16) and 255)
+                sg += ((a shr 8) and 255) - ((b shr 8) and 255)
+                sb += (a and 255) - (b and 255)
+            }
+        }
+    }
+
     private fun roundedArt(src: Bitmap?, size: Int, radius: Float): Bitmap {
+        val key = listOf(src, size, radius)
+        val hit = artCached
+        if (hit != null && key == artKey) return hit
+        val made = drawArt(src, size, radius)
+        artKey = key
+        artCached = made
+        return made
+    }
+
+    private fun drawArt(src: Bitmap?, size: Int, radius: Float): Bitmap {
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)

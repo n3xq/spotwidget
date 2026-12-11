@@ -15,7 +15,8 @@ class SpotifyWidgetProvider : AppWidgetProvider() {
         // cold start: read whatever Spotify is doing right now
         if (!NowPlayingStore.current.hasTrack) {
             Spotify.findController(context)?.let {
-                NowPlayingStore.current = Spotify.snapshot(it, Spotify.bitmapFrom(it.metadata))
+                val m = it.metadata
+                NowPlayingStore.current = Spotify.snapshot(m, it.playbackState, Spotify.bitmapFrom(m))
             }
         }
         ids.forEach { updateOne(context, mgr, it) }

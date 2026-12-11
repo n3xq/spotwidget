@@ -1,20 +1,25 @@
 package com.example.spotwidget
 
+import android.Manifest
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -81,6 +86,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         hasAccess = Spotify.hasAccess(this)
         if (hasAccess) SpotifyListenerService.poke(this)
+        if (WidgetSettings.load(this).keepAlive) KeepAliveService.start(this)
     }
 }
 
@@ -174,6 +180,10 @@ fun SettingsScreen(hasAccess: Boolean) {
             ChoiceRow("Background", listOf("Solid colour", "Album colour", "Blurred album art"), s.bgStyle) {
                 upd(s.copy(bgStyle = it))
             }
+            if (s.bgStyle == 2) {
+                SliderRow("Blur amount", s.blur, 0, 100, " %") { upd(s.copy(blur = it)) }
+                SliderRow("Darkness overlay", s.dim, 0, 90, " %") { upd(s.copy(dim = it)) }
+            }
             if (s.bgStyle == 0) ColorRow("Background colour", s.bgColor) { upd(s.copy(bgColor = it)) }
             SliderRow("Background opacity", s.bgOpacity, 0, 100, " %") { upd(s.copy(bgOpacity = it)) }
         }
@@ -187,11 +197,22 @@ fun SettingsScreen(hasAccess: Boolean) {
         }
 
         Section("Progress bar refresh") {
-            val opts = listOf(1000, 2000, 5000)
-            ChoiceRow("Update every", listOf("1 s", "2 s", "5 s"), opts.indexOf(s.tickMs).coerceAtLeast(0)) {
+            val opts = listOf(500, 1000, 2000, 5000)
+            ChoiceRow("Update every", listOf("0.5 s", "1 s", "2 s (balanced)", "5 s (battery saver)"), opts.indexOf(s.tickMs).coerceAtLeast(0)) {
                 upd(s.copy(tickMs = opts[it]))
             }
-            Text("Slower = less battery use.")
+            Text("Slower = less battery. Song changes and play/pause always update instantly, and nothing updates while the screen is off.")
+            val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+            SwitchRow("Keep-alive notification (fixes HyperOS stalling)", s.keepAlive) { on ->
+                upd(s.copy(keepAlive = on))
+                if (on) {
+                    if (Build.VERSION.SDK_INT >= 33 &&
+                        ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    KeepAliveService.start(ctx)
+                } else KeepAliveService.stop(ctx)
+            }
+            Text("Shows a tiny silent notification so HyperOS keeps the app awake. Re-open this app once after a reboot.")
         }
 
         Section("Xiaomi / HyperOS tips") {

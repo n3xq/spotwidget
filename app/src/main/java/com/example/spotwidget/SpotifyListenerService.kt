@@ -1,8 +1,11 @@
 package com.example.spotwidget
 
 import android.app.Notification
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadata
@@ -22,32 +25,65 @@ import kotlin.concurrent.thread
 /**
  * Notification-access service. Holding this permission lets us read Spotify's media session
  * (track, album art, position, play state) and control it. No Spotify API key / login needed.
+ *
+ * Battery notes: everything is event-driven; the only timer is the progress ticker, which runs
+ * only while music is playing AND the screen is on. While the screen is off nothing is redrawn.
  */
 class SpotifyListenerService : NotificationListenerService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var controller: MediaController? = null
+    private var meta: MediaMetadata? = null
+    private var pstate: PlaybackState? = null
     private var artCache: Pair<String, Bitmap>? = null
     private var loadingKey: String? = null
     private var sessionsRegistered = false
+    private var screenRegistered = false
+    private var tickerPending = false
+
+    private fun interactive() = getSystemService(PowerManager::class.java).isInteractive
 
     private val sessionsListener =
         MediaSessionManager.OnActiveSessionsChangedListener { refresh() }
 
     private val callback = object : MediaController.Callback() {
-        override fun onMetadataChanged(metadata: MediaMetadata?) = refresh()
-        override fun onPlaybackStateChanged(state: PlaybackState?) = refresh()
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            meta = metadata
+            apply()
+        }
+
+        override fun onPlaybackStateChanged(state: PlaybackState?) {
+            pstate = state
+            apply()
+        }
+
         override fun onSessionDestroyed() = refresh()
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    handler.removeCallbacks(ticker)
+                    tickerPending = false
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    SpotifyWidgetProvider.updateAll(applicationContext) // catch up once
+                    scheduleTicker()
+                }
+            }
+        }
     }
 
     private val ticker = object : Runnable {
         override fun run() {
+            tickerPending = false
             val ctx = this@SpotifyListenerService
             val np = NowPlayingStore.current
             val s = WidgetSettings.load(ctx)
-            if (!np.isPlaying || !s.showProgress) return
-            val pm = ctx.getSystemService(PowerManager::class.java)
-            if (pm.isInteractive) SpotifyWidgetProvider.updateProgress(ctx.applicationContext)
+            if (!np.isPlaying || !s.showProgress || !interactive()) return
+            SpotifyWidgetProvider.updateProgress(ctx.applicationContext)
+            tickerPending = true
             handler.postDelayed(this, s.tickMs.toLong())
         }
     }
@@ -60,6 +96,14 @@ class SpotifyListenerService : NotificationListenerService() {
             sessionsRegistered = true
         } catch (e: SecurityException) {
             // permission revoked
+        }
+        if (!screenRegistered) {
+            val f = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            registerReceiver(screenReceiver, f, Context.RECEIVER_NOT_EXPORTED)
+            screenRegistered = true
         }
         refresh()
     }
@@ -80,12 +124,13 @@ class SpotifyListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null || sbn.packageName !in Spotify.PACKAGES) return
         val np = NowPlayingStore.current
-        if (np.hasTrack && np.art == null) handler.post { refresh() }
+        if (np.hasTrack && np.art == null) handler.post { apply() }
     }
 
     private fun cleanup() {
         instance = null
         handler.removeCallbacks(ticker)
+        tickerPending = false
         detach()
         if (sessionsRegistered) {
             try {
@@ -95,10 +140,16 @@ class SpotifyListenerService : NotificationListenerService() {
             }
             sessionsRegistered = false
         }
+        if (screenRegistered) {
+            try {
+                unregisterReceiver(screenReceiver)
+            } catch (_: Exception) {
+            }
+            screenRegistered = false
+        }
     }
 
     private fun attach(c: MediaController) {
-        if (controller?.sessionToken == c.sessionToken) return
         controller?.unregisterCallback(callback)
         controller = c
         c.registerCallback(callback, handler)
@@ -109,39 +160,68 @@ class SpotifyListenerService : NotificationListenerService() {
         controller = null
     }
 
+    /** Re-sync with whatever Spotify session exists. Only hits the binder when the session changed. */
     private fun refresh() {
         val c = Spotify.findController(this)
         if (c == null) {
             detach()
+            meta = null
+            pstate = null
             push(NowPlayingStore.current.copy(isPlaying = false))
             return
         }
-        attach(c)
-        val m = c.metadata
-        val key = Spotify.keyOf(m)
-        var art = Spotify.bitmapFrom(m)
-        if (art != null) {
-            artCache = key to art
-        } else {
-            art = artCache?.takeIf { it.first == key }?.second
-            if (art == null) {
-                art = notificationArt(m?.getString(MediaMetadata.METADATA_KEY_TITLE))
-                if (art != null) artCache = key to art else loadArtFromUri(m, key)
-            }
+        if (controller?.sessionToken != c.sessionToken) {
+            attach(c)
+            meta = c.metadata
+            pstate = c.playbackState
         }
-        push(Spotify.snapshot(c, art))
+        apply()
+    }
+
+    /** Builds the state from the cached metadata/playback state delivered by the callbacks. */
+    private fun apply() {
+        if (controller == null) return
+        val m = meta
+        val key = Spotify.keyOf(m)
+        var art = artCache?.takeIf { it.first == key }?.second
+        if (art == null) {
+            art = Spotify.bitmapFrom(m)
+                ?: notificationArt(m?.getString(MediaMetadata.METADATA_KEY_TITLE))
+            if (art != null) artCache = key to art else loadArtFromUri(m, key)
+        }
+        push(Spotify.snapshot(m, pstate, art))
     }
 
     private fun push(np: NowPlaying) {
+        val prev = NowPlayingStore.current
         NowPlayingStore.current = np
-        SpotifyWidgetProvider.updateAll(applicationContext)
+        if (interactive()) {
+            val visual = prev.key != np.key || prev.isPlaying != np.isPlaying ||
+                prev.hasTrack != np.hasTrack || (prev.art == null) != (np.art == null)
+            if (visual) SpotifyWidgetProvider.updateAll(applicationContext)
+            else SpotifyWidgetProvider.updateProgress(applicationContext)
+        }
         scheduleTicker()
     }
 
-    fun scheduleTicker() {
-        handler.removeCallbacks(ticker)
+    /**
+     * Starts the progress ticker if it isn't already running (and music is playing, screen on).
+     * Pass reset = true only when the interval setting changed.
+     */
+    fun scheduleTicker(reset: Boolean = false) {
         val s = WidgetSettings.load(this)
-        if (NowPlayingStore.current.isPlaying && s.showProgress) {
+        val wanted = NowPlayingStore.current.isPlaying && s.showProgress && interactive()
+        if (!wanted) {
+            handler.removeCallbacks(ticker)
+            tickerPending = false
+            return
+        }
+        if (reset) {
+            handler.removeCallbacks(ticker)
+            tickerPending = false
+        }
+        if (!tickerPending) {
+            tickerPending = true
             handler.postDelayed(ticker, s.tickMs.toLong())
         }
     }
@@ -197,7 +277,7 @@ class SpotifyListenerService : NotificationListenerService() {
         fun poke(ctx: Context) {
             val i = instance
             if (i != null) {
-                i.handler.post { i.scheduleTicker() }
+                i.handler.post { i.scheduleTicker(reset = true) }
             } else if (Spotify.hasAccess(ctx)) {
                 try {
                     requestRebind(Spotify.listenerComponent(ctx))
