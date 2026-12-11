@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Spotify Widget</string>
+    <string name="widget_name">Spotify Widget</string>
+    <string name="widget_desc">Customisable Spotify now-playing widget</string>
+</resources>
